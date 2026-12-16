@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = fingerprint ]; then
+    exec ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+fi
+exec "$HOME/Applications/frostlight.app/Contents/MacOS/frostlight" --bridge "$@"

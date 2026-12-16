@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Check the same SSH destination and permissions the launcher will use."""
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+USAGE = "Usage: frostlight doctor SSH_ALIAS_OR_USER@HOST"
+
+
+def destination(value):
+    # Match src/connection.rs. Options, ports and key paths belong in SSH config.
+    user, sep, host = value.rpartition("@")
+    if sep and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", user):
+        return False
+    return len(host) <= 253 and all(
+        re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,62}", part) and not part.endswith("-")
+        for part in host.split(".")
+    )
+
+
+def diagnose(code, error):
+    if "identification has changed" in error or "offending " in error:
+        return ("Host key changed. Stop and check the Mac and SSH destination in person. "
+                "Do not bypass this warning or remove a trusted key without verifying the change.")
+    if "host key verification failed" in error or "strict checking" in error:
+        return ("Host key unverified. On the Mac run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. "
+                "Compare the ED25519 fingerprint with the first SSH prompt on Linux before accepting.")
+    if "permission denied" in error and code == 255:
+        return ("SSH authentication failed. Check the Mac account, Remote Login access, public key "
+                "and IdentityFile. Run ssh-add -l in this session to check loaded keys.")
+    if "could not resolve" in error:
+        return "Cannot resolve this name. Check the SSH alias or try a reachable LAN or VPN address."
+    if code in (126, 127):
+        return ("SSH connected. Check ~/Applications/frostlight.app on the Mac. "
+                "Install the app for the SSH account and open it once.")
+    if code == 255:
+        return ("SSH connection failed. Check that the Mac is awake, Remote Login is enabled, "
+                "and the SSH host, port and network are correct.")
+    return ("SSH connected but the Mac host failed. Check the logged-in account, reopen "
+            "frostlight.app and verify that both computers use the same release.")
+
+
+def main():
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print(USAGE)
+        print("Check the local viewer and a trusted SSH destination without prompting or saving a machine.")
+        return
+    if len(sys.argv) != 2 or not destination(sys.argv[1]):
+        print(USAGE, file=sys.stderr)
+        sys.exit(2)
+    host = sys.argv[1]
+    # Run the viewer's offline startup check before contacting the Mac. It
+    # exercises the actual linked decoder, unlike an external ffmpeg command.
+    viewer = Path(__file__).resolve().with_name("frostlight")
+    try:
+        subprocess.run([viewer, "--test"], check=True, stdin=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        sys.exit("Local viewer self-test failed. Check SDL3 and FFmpeg's native H.264 decoder "
+                 "before connecting. See docs/decoder.md.")
+    options = [
+        "ControlMaster=no", "ControlPersist=no", "ForkAfterAuthentication=no",
+        "BatchMode=yes", "ForwardAgent=no", "ForwardX11=no", "ClearAllForwardings=yes",
+        "StrictHostKeyChecking=yes", "UpdateHostKeys=no", "ConnectTimeout=6",
+        "PermitLocalCommand=no",
+    ]
+    command = ["ssh", "-S", "none", "-T", *("-o" + o for o in options), "--", host,
+               "exec ~/Applications/frostlight.app/Contents/MacOS/frostlight --bridge status"]
+    print(f"Checking {host} with a fresh SSH connection…", flush=True)
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=18, env=dict(os.environ, LC_ALL="C"))
+    except subprocess.TimeoutExpired:
+        sys.exit("Timed out. Check the network, Remote Login and the Mac's logged-in desktop.")
+    except OSError:
+        sys.exit("Cannot start ssh. Install the OpenSSH client and check PATH.")
+    if result.returncode:
+        sys.exit(diagnose(result.returncode, result.stderr.decode(errors="replace").lower()))
+    status = re.fullmatch(rb"capture=([01]) input=([01]) AX=([01])\n?", result.stdout)
+    if not status:
+        sys.exit("Unexpected Mac status. Check matching versions and remove shell startup output "
+                 "from noninteractive SSH connections.")
+    print("SSH and host status OK.")
+    if status[1] != b"1":
+        sys.exit("Allow Screen & System Audio Recording for frostlight on the Mac, then reopen "
+                 "frostlight.app and run this check again.")
+    if status[2] == status[3] == b"1":
+        print("Screen capture and input permissions granted.")
+    else:
+        print("View only. For control, allow Accessibility on the Mac and reopen frostlight.app.")
+    if not os.getenv("WAYLAND_DISPLAY"):
+        print("No Wayland display here. Run the launcher from your Linux desktop.")
+    print(f"Run frostlight launcher and choose or add {host} in Machines.")
+
+
+if __name__ == "__main__":
+    main()

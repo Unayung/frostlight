@@ -1,0 +1,27 @@
+[package]
+name = "frostlight"
+version = "0.2.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+sdl3-sys = "0.7.4"
+cairo-rs = { version = "0.22", default-features = false }
+opus = "0.4"
+url = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"

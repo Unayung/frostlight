@@ -1,0 +1,25 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
+
+# Defense in depth for git archive. Use scripts/alpha-source for review.
+/benchmarks export-ignore
+/experiments export-ignore
+/apple-session/* export-ignore
+/apple-session/ConsoleSession.h -export-ignore
+/scratch-test export-ignore
+/.local-notes export-ignore
+.t3-* export-ignore
+.env export-ignore
+.env.* export-ignore
+.ssh export-ignore
+*.key export-ignore
+*.pem export-ignore
+*.p12 export-ignore
+*.pfx export-ignore
+*.log export-ignore
+*.jsonl export-ignore
+*.csv export-ignore
+target export-ignore

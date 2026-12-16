@@ -1,0 +1,8 @@
+# Installed by Frostlight
+[Unit]
+Description=Frostlight Mac connection manager
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/frostlight/frostlight manager serve
+KillMode=control-group

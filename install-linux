@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Build, package or install the Linux programs as the current user."""
+import argparse
+import gzip
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+VIEWER, LAUNCHER = "frostlight", "frostlight-launcher"
+ARCH = os.uname().machine
+EXECUTABLES = (VIEWER, LAUNCHER, "install-linux", "frostlight-launch", "frostlight-tray",
+               "frostlight-drop", "packaging/doctor")
+PAYLOAD = (*EXECUTABLES, "install-files.py", "frostlight.desktop", "frostlight-manager.service",
+           "docs/install.md", "docs/decoder.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "ARCH")
+
+
+def build(package, stage):
+    target = Path(os.getenv("CARGO_TARGET_DIR", "target")).resolve()
+    if package and Path("apple-session/Cargo.toml").exists():
+        subprocess.run(["scripts/alpha-source", "export", stage / "source"], check=True)
+        os.chdir(stage / "source")
+    full = Path("apple-session/Cargo.toml").exists()
+    if full and package:
+        sys.exit("Packaging requires a core export.")
+    # Core installs and packages reuse one release build. Never reuse full
+    # artifacts in core, even when running in the same development checkout.
+    profile = "full" if full else "core"
+    registry = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy")
+    env.setdefault("CARGO_BUILD_JOBS", "2")
+    if not full:
+        flags = env.get("CARGO_ENCODED_RUSTFLAGS", "\x1f".join(env.get("RUSTFLAGS", "").split()))
+        remap = f"--remap-path-prefix={Path.cwd()}=/src\x1f--remap-path-prefix={registry}=/cargo"
+        env["CARGO_ENCODED_RUSTFLAGS"] = flags + "\x1f" + remap if flags else remap
+        # CMake splits CFLAGS on whitespace. A source install can use that
+        # registry as-is. Archive validation below still rejects local paths.
+        if not re.search(r"\s", str(registry)):
+            env["CFLAGS"] = f"{env.get('CFLAGS', '')} -ffile-prefix-map={registry}=/cargo"
+    programs = {}
+    crates = {VIEWER: ".", LAUNCHER: "launcher"}
+    if full:
+        crates["frostlight-session"] = "apple-session"
+    for name, crate in crates.items():
+        base = target if name == VIEWER else Path(os.getenv("FROSTLIGHT_LAUNCHER_TARGET_DIR", target))
+        out = base.resolve() / profile
+        for command in ("test", "build"):
+            subprocess.run(["cargo", command, "--locked", "--release", "--manifest-path",
+                            Path(crate) / "Cargo.toml", "--target-dir", out], env=env, check=True)
+        programs[name] = out / "release" / name
+        if package:
+            binary = programs[name].read_bytes()
+            if any(os.fsencode(p) + b"/" in binary for p in (registry, Path.cwd(), Path.home())):
+                sys.exit(f"Local path in {name}. Check RUSTFLAGS and rebuild in a fresh target directory.")
+    return programs
+
+
+def checksums(payload):
+    return "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(payload.items()))
+
+
+def package(output, programs):
+    version = re.search(r'^version = "(\d+\.\d+\.\d+)"$', Path("Cargo.toml").read_text(), re.M)
+    if not version:
+        sys.exit("Invalid package version.")
+    root = f"frostlight-{version[1]}-linux-{ARCH}"
+    output.mkdir(parents=True, exist_ok=True)
+    payload = {name: programs.get(name, Path(name)).read_bytes() for name in PAYLOAD if name != "ARCH"}
+    payload["ARCH"] = f"{ARCH}\n".encode()
+    payload["SHA256SUMS"] = checksums(payload).encode()
+    with tempfile.TemporaryDirectory(dir=output) as folder:
+        archive = Path(folder) / f"{root}.tar.gz"
+        # Explicit members, modes, zero timestamps and no local user names.
+        with gzip.GzipFile(archive, "wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
+            for name, data in sorted(payload.items()):
+                info = tarfile.TarInfo(f"{root}/{name}")
+                info.size = len(data)
+                info.mode = 0o755 if name in EXECUTABLES else 0o644
+                tar.addfile(info, io.BytesIO(data))
+        digest = archive.with_suffix(".gz.sha256")
+        digest.write_text(checksums({archive.name: archive.read_bytes()}))
+        archive.replace(output / archive.name)
+        digest.replace(output / digest.name)
+    print(f"Local core package: {output / archive.name}")
+
+
+def prebuilt():
+    # Recompute over the fixed payload. Older releases used shell glob order.
+    data = {name: Path(name).read_bytes() for name in PAYLOAD}
+    if sorted(checksums(data).splitlines()) != sorted(Path("SHA256SUMS").read_text().splitlines()):
+        sys.exit("Package checksum mismatch. Extract a fresh copy of the verified archive.")
+    if data["ARCH"].strip() != ARCH.encode():
+        sys.exit(f"Package architecture does not match {ARCH}. Build from source on this machine.")
+    return {name: Path.cwd() / name for name in (VIEWER, LAUNCHER)}
+
+
+def validate(programs, stage):
+    for script in ("packaging/doctor", "frostlight-tray", "frostlight-drop"):
+        compile(Path(script).read_bytes(), script, "exec")
+    # Loading the real binaries catches ABI and loader errors without parsing
+    # ldd output. Keep local SDL library paths, but no live session or bus.
+    env = {"HOME": str(stage)}
+    if "LD_LIBRARY_PATH" in os.environ:
+        env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+    expected = b"full" if "frostlight-session" in programs else b"core"
+    for name in (VIEWER, LAUNCHER):
+        try:
+            result = subprocess.check_output([programs[name], "--build-profile"], env=env, timeout=10)
+        except (OSError, subprocess.SubprocessError) as error:
+            sys.exit(f"Cannot load {name}: {error}. Check runtime libraries or build locally.")
+        if result.strip() != expected:
+            sys.exit(f"Expected a {expected.decode()} build of {name}. Rebuild in a fresh target directory.")
+    subprocess.run([programs[VIEWER], "--test"], env=env, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--package", metavar="OUTPUT_DIRECTORY")
+    modes.add_argument("--uninstall", action="store_true")
+    args = parser.parse_args()
+    if args.package == "":
+        parser.error("expected an output directory")
+    if not os.path.isabs(os.getenv("HOME", "")):
+        sys.exit("Set HOME to your absolute home directory.")
+    output = args.package and Path(args.package).resolve()
+    os.chdir(Path(__file__).resolve().parent)
+    if not sys.platform.startswith("linux"):
+        sys.exit("Run this installer on Linux.")
+    installer = [sys.executable, "install-files.py"]
+    if args.uninstall:
+        os.execv(sys.executable, [*installer, "--uninstall"])
+    source = Path("Cargo.toml").is_file()
+    if output and not source:
+        sys.exit("Packaging requires the source tree.")
+    with tempfile.TemporaryDirectory() as tmp:
+        programs = build(output, Path(tmp)) if source else prebuilt()
+        validate(programs, Path(tmp))
+        if output:
+            package(output, programs)
+        else:
+            subprocess.run([*installer, *programs.values()], check=True)
+            print("Installed ~/.local/bin/frostlight. Run frostlight doctor SSH_ALIAS or frostlight launcher.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
+    except OSError as error:
+        sys.exit(str(error))

@@ -1,0 +1,5 @@
+BasedOnStyle: LLVM
+ColumnLimit: 105
+IndentWidth: 4
+ObjCBlockIndentWidth: 4
+SeparateDefinitionBlocks: Always

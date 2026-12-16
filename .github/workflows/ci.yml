@@ -1,0 +1,118 @@
+name: Alpha source
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS host
+            runner: macos-15
+          - name: Ubuntu 26.04 · viewer and installer
+            runner: ubuntu-26.04
+            installer: true
+          - name: Debian 13 · viewer
+            runner: ubuntu-24.04
+            # Official rust:1.99.1-trixie, linux/amd64.
+            image: rust@sha256:3ddd9771c00ed2c214d75ba497ad28691ebeaf2279476068dd191cf39b4be033
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image || '' }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.1
+      CARGO_BUILD_JOBS: "2"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install opus python@3.13
+          echo "$(brew --prefix python@3.13)/libexec/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          apt=(apt-get)
+          if (( EUID != 0 )); then apt=(sudo apt-get); fi
+          "${apt[@]}" update
+          # Weston/Pixman still needs Mesa software drivers for SDL presentation.
+          "${apt[@]}" install -y --no-install-recommends \
+            build-essential pkg-config cmake clang coreutils python3 desktop-file-utils \
+            libsdl3-dev libcairo2-dev libopus-dev libavcodec-dev libavutil-dev \
+            weston fonts-dejavu-core libgl1-mesa-dri
+
+      - name: Install launcher, tray and compositor dependencies
+        if: matrix.installer
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            openssh-client dbus-daemon python3-gi gir1.2-glib-2.0 libssl-dev \
+            libwayland-dev libxkbcommon-dev libfontconfig-dev libvulkan-dev sway xwayland x11-xkb-utils
+
+      - name: Verify the complete public tree before building
+        run: |
+          git ls-tree -rz --name-only HEAD > "$RUNNER_TEMP/committed"
+          scripts/alpha-source list -0 | cmp - "$RUNNER_TEMP/committed"
+          scripts/alpha-source export "$RUNNER_TEMP/source"
+          python3 scripts/release-preflight --release --tree "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          python3 -m unittest discover -s tests
+          tests/doctor
+
+      - name: Test the host and verify the ad hoc Mac archive
+        if: runner.os == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP/source"
+          ./packaging/macos "$RUNNER_TEMP/packages"
+
+      - name: Test the viewer and headless Wayland sessions
+        if: runner.os == 'Linux'
+        env:
+          TMPDIR: /tmp
+          SDL_VIDEO_DRIVER: offscreen
+          SDL_AUDIO_DRIVER: dummy
+          SDL_RENDER_DRIVER: software
+          FROSTLIGHT_DECODER: software
+          FROSTLIGHT_TEST_PROFILE: core
+          FROSTLIGHT_TEST_WESTON: "1"
+          # Only the native Ubuntu runner is unprivileged. Sway refuses root.
+          FROSTLIGHT_TEST_SWAY: ${{ matrix.installer && '1' || '0' }}
+          FROSTLIGHT_TEST_XWAYLAND: ${{ matrix.installer && '1' || '0' }}
+        run: |
+          cd "$RUNNER_TEMP/source"
+          pkg-config --modversion sdl3 libavcodec libavutil
+          weston --version
+          tests/check-bridge
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo build --release --locked
+          # Includes the --test first-frame probe with no display or user session.
+          python3 tests/manager.py
+
+      - name: Test the tray, launcher, packaging and upgrades
+        if: matrix.installer
+        env:
+          TMPDIR: /tmp
+          SDL_RENDER_DRIVER: software
+          FROSTLIGHT_DECODER: software
+        run: |
+          cd "$RUNNER_TEMP/source"
+          PATH="/usr/bin:$PATH" tests/tray
+          tests/install-linux

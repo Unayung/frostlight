@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Run the real diagnostic against a private fake ssh, with no network or user config."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+
+source = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    doctor = root / "doctor"
+    shutil.copy(source / "packaging/doctor", doctor)
+    viewer = root / "frostlight"
+    viewer.write_text("""#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = --test ] || exit 2
+echo 'Local decoder check'
+exit "$LOCAL_CODE"
+""")
+    viewer.chmod(0o755)
+    ssh = root / "ssh"
+    ssh.write_text("""#!/bin/sh
+printf '%s\\n' "$@" > "$HOME/args"
+printf '%s' "$OUTPUT"
+printf '%s' "$ERROR" >&2
+exit "$CODE"
+""")
+    ssh.chmod(0o755)
+    args = root / "args"
+
+    def check(expected, host="sam@studio.local", code=0, output="", error="", rc=1, local=0):
+        args.unlink(missing_ok=True)
+        result = subprocess.run(
+            [doctor, host], capture_output=True, text=True, timeout=5,
+            env=dict(HOME=directory, PATH=f"{directory}:{os.environ['PATH']}",
+                     OUTPUT=output, ERROR=error, CODE=str(code), LOCAL_CODE=str(local)),
+        )
+        combined = result.stdout + result.stderr
+        assert result.returncode == rc and expected in combined, combined
+        assert ("Local decoder check" in combined) == (rc != 2 and host != "--help")
+        if local or rc == 2 or host == "--help":
+            assert not args.exists()
+            return
+        argv = args.read_text().splitlines()
+        assert argv[-3:] == ["--", host, "exec ~/Applications/frostlight.app/Contents/MacOS/frostlight --bridge status"]
+        assert argv[:3] == ["-S", "none", "-T"]
+        for option in ("BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no",
+                       "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no"):
+            assert "-o" + option in argv
+        assert "private banner" not in combined
+
+    check("Usage", "--help", rc=0)
+    check("native H.264", local=1)
+    for bad in ("-oHostName=x", "a@-b", "user@", "a@b@c", "foo:22", "a;touch x", "a..b", "a\nb"):
+        check("Usage", bad, rc=2)
+    check("fingerprint", code=255, error="Host key verification failed.")
+    check("Host key changed", code=255, error="REMOTE HOST IDENTIFICATION HAS CHANGED! Host key verification failed.")
+    check("authentication failed", code=255, error="Permission denied (publickey)")
+    check("Cannot resolve", code=255, error="Could not resolve hostname")
+    check("Remote Login", code=255, error="Connection refused")
+    check("~/Applications", code=127)
+    check("logged-in account", code=1)
+    check("Unexpected", output="private banner\ncapture=1 input=1 AX=1\n")
+    check("Screen & System Audio", output="capture=0 input=1 AX=1\n")
+    check("View only", output="capture=1 input=1 AX=0\n", rc=0)
+    check("View only", output="capture=1 input=0 AX=1\n", rc=0)
+    check("permissions granted", "studio", output="capture=1 input=1 AX=1\n", rc=0)
+    assert set(root.iterdir()) == {ssh, args, doctor, viewer}
+print("Doctor SSH and permission checks passed")

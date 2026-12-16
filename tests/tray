@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Standalone, no Rust builds or running manager needed. Never use the desktop bus.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+export HOME="$root" XDG_RUNTIME_DIR="$root" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data"
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE FROSTLIGHT_DEV_DIR DBUS_SESSION_BUS_ADDRESS
+cp frostlight.desktop frostlight-launch frostlight-tray frostlight-drop frostlight-manager.service install-files.py "$root/"
+mkdir "$root/packaging"
+cp packaging/doctor "$root/packaging/"
+cd "$root"
+cat > frostlight <<'EOF'
+#!/usr/bin/env bash
+echo "${0##*/} $*" >> "$HOME/events"
+case "$*" in
+    'manager status --json') cat "$HOME/status" ;;
+    'manager reconnect --machine 0123456789abcdef') exit 0 ;;
+    'manager stop') echo "test error" >&2; exit 19 ;;
+    status) echo 'Mac unlocked. Frostlight session running' ;;
+    stop) test ! -f "$HOME/fail" || exit 1; echo 'Mac locked' ;;
+    '') exit 0 ;;
+    *) exit 42 ;;
+esac
+EOF
+cat > systemd-run <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $2 $3 $4" == '--user --scope --quiet --' ]] || exit 1
+[[ $(ps -o sid= -p "$$") -eq $$ ]] || exit 1
+echo scope >> "$HOME/events"
+shift 4
+exec "$@"
+EOF
+chmod +x systemd-run
+cp frostlight frostlight-session
+cp frostlight frostlight-launcher
+python3 install-files.py frostlight frostlight-launcher frostlight-session
+tray="$HOME/.local/lib/frostlight/frostlight-tray"
+test -x "$tray"
+cmp frostlight-manager.service "$XDG_DATA_HOME/systemd/user/frostlight-manager.service"
+echo original > frostlight.log
+code=0
+.local/bin/frostlight manager stop 2>err || code=$?
+test "$code" = 19
+grep -qx 'test error' err
+grep -qx original frostlight.log
+: > events
+timeout 3 python3 -S "$tray"
+printf 'file:///test\n' | timeout 3 python3 -S "$HOME/.local/lib/frostlight/frostlight-drop"
+printf 'file:///test\n' | GDK_BACKEND=wayland timeout 3 "$HOME/.local/lib/frostlight/frostlight-drop"
+timeout 3 "$tray"
+export PATH="$HOME:$PATH" INVOCATION_ID=test
+dbus-run-session -- python3 - "$tray" <<'PY'
+from gi.repository import Gio, GLib
+import gi
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+try:
+    gi.require_version("Dbusmenu", "0.4")
+    from gi.repository import Dbusmenu
+except (ImportError, ValueError):
+    Dbusmenu = None
+
+tray = sys.argv[1]
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+name = "org.frostlight.Tray"
+watcher = "org.kde.StatusNotifierWatcher"
+item = "org.kde.StatusNotifierItem"
+menu = "com.canonical.dbusmenu"
+v = GLib.Variant
+events = Path("events")
+registered = []
+changes = []
+
+
+def wait(predicate):
+    end = time.monotonic() + 4
+    ctx = GLib.MainContext.default()
+    while time.monotonic() < end:
+        while ctx.pending():
+            ctx.iteration(False)
+        if predicate():
+            return
+        time.sleep(.02)
+    raise AssertionError((predicate.__code__.co_firstlineno, events.read_text(), registered, changes))
+
+
+def call(iface, method, signature="", args=()):
+    path = "/Menu" if iface == menu else "/StatusNotifierItem"
+    return bus.call_sync(name, path, iface, method, v(f"({signature})", args),
+                         None, Gio.DBusCallFlags.NONE, 1500, None).unpack()
+
+
+def props():
+    return call("org.freedesktop.DBus.Properties", "GetAll", "s", (item,))[0]
+
+
+def labels():
+    revision, (root, properties, children) = call(menu, "GetLayout", "iias", (0, -1, []))
+    assert root == 0 and properties["children-display"] == "submenu" and revision > 0
+    return {p["label"]: i for i, p, _ in children if "label" in p}
+
+
+def click(i):
+    call(menu, "Event", "isvu", (i, "clicked", v("i", 0), 0))
+
+
+def register(bus, sender, path, iface, method, args, invocation):
+    registered.append((sender, args.unpack()[0]))
+    invocation.return_value(None)
+
+
+def owns_name():
+    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                         "NameHasOwner", v("(s)", (name,)), None, Gio.DBusCallFlags.NONE, 1500, None).unpack()[0]
+
+
+def watch():
+    return Gio.bus_own_name_on_connection(bus, watcher, Gio.BusNameOwnerFlags.NONE, None, None)
+
+
+info = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{watcher}">
+<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>
+</interface></node>""")
+bus.register_object("/StatusNotifierWatcher", info.interfaces[0], register, None, None)
+bus.signal_subscribe(name, None, None, None, None, 0, lambda *a: changes.append(a[4]))
+mini = dict(host="mac-mini", id="0123456789abcdef", state="connected", apple="active")
+other = dict(host="studio", id="fedcba9876543210", state="offline", apple="disabled")
+
+
+def status(*rows):
+    Path("status").write_text(json.dumps(dict(machines=rows)))
+    call(menu, "AboutToShow", "i", (0,))
+
+
+# Manager starts before its watcher. Only the owner should poll or launch.
+parent = subprocess.Popen(["bash", "-c", '"$1" & echo $!; read -r line', "manager", tray],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+assert parent.stdout.readline().strip().isdigit()
+try:
+    wait(owns_name)
+    subprocess.run([tray], check=True, timeout=2)
+    assert not events.read_text()
+    status(mini)
+    owner = watch()
+    wait(lambda: registered and "Disconnect Apple session" in labels())
+    assert registered[0][1] == "/StatusNotifierItem"
+    assert set(events.read_text().splitlines()) == {"frostlight manager status --json"}
+    p = props()
+    assert p["Id"] == "frostlight" and p["Menu"] == "/Menu"
+    assert "mac-mini · Connected" in p["ToolTip"][3]
+    assert all(len(data) == w*h*4 for w, h, data in p["IconPixmap"])
+    assert call(menu, "GetGroupProperties", "aias", ([], ["label"]))[0]
+    launch = labels()["Open Frostlight"]
+    assert call(menu, "GetProperty", "is", (launch, "label")) == ("Open Frostlight",)
+    call(item, "Activate", "ii", (0, 0))
+    call(menu, "EventGroup", "a(isvu)", ([(launch, "clicked", v("s", ""), 0)],))
+    wait(lambda: events.read_text().count("frostlight-launcher") == 2)
+    assert events.read_text().count("scope") == 2
+    click(labels()["Reconnect mac-mini"])
+    wait(lambda: "manager reconnect --machine 0123456789abcdef" in events.read_text()
+         and "Reconnecting…" not in labels())
+    click(labels()["Check Apple session"])
+    wait(lambda: "Mac unlocked. Frostlight session running" in labels())
+    stop = labels()["Disconnect Apple session"]
+    Path("fail").touch()
+    click(stop)
+    wait(lambda: "Lock unconfirmed. Check mac-mini." in labels())
+    Path("fail").unlink()
+    click(stop)
+    wait(lambda: "Mac locked" in labels())
+    if Dbusmenu:
+        # Exercise the actual libdbusmenu client used by Linux panels too.
+        client = Dbusmenu.Client.new(registered[0][0], "/Menu")
+
+        def client_labels():
+            root = client.get_root()
+            return [m.property_get("label") for m in root.get_children()] if root else []
+
+        wait(lambda: "Disconnect Apple session" in client_labels())
+    mini["apple"] = "inactive"
+    status(other, mini)
+    wait(lambda: "studio · Offline" in labels() and "Disconnect Apple session" not in labels())
+    if Dbusmenu:
+        wait(lambda: "studio · Offline" in client_labels() and "Disconnect Apple session" not in client_labels())
+        del client
+    assert props()["IconPixmap"] != p["IconPixmap"]
+    click(stop)  # A delayed event on a stale menu must not trigger a different action.
+    Gio.bus_unown_name(owner)
+    owner = watch()
+    wait(lambda: len(registered) == 2)
+    assert "LayoutUpdated" in changes and "NewIcon" in changes and "NewToolTip" in changes
+    mini["apple"] = "unsupported"
+    status(other, mini)
+    wait(lambda: "Check Apple session" not in labels())
+    assert "mac-mini · Connected" in labels()
+    status()
+    wait(lambda: "No Macs configured" in labels())
+    Path("status").write_text("broken")
+    call(menu, "AboutToShow", "i", (0,))
+    wait(lambda: "Manager unavailable" in labels())
+    assert events.read_text().count("frostlight-session stop") == 2
+    assert "ensure" not in events.read_text()
+    assert Path("frostlight.log").read_text().strip() == "original"
+finally:
+    parent.communicate(input=b"exit\n", timeout=3)
+wait(lambda: not owns_name())
+
+# Replace a full install with core, leaving a stale helper and manager response.
+subprocess.run([sys.executable, "install-files.py", "frostlight", "frostlight-launcher"], check=True)
+mini["apple"] = "active"
+Path("status").write_text(json.dumps(dict(machines=[mini])))
+registered.clear()
+# A minimal session without systemd-run, even with an inherited INVOCATION_ID.
+tools = Path("tools").absolute()
+tools.mkdir()
+for name_ in ("bash", "cat", "python3"):
+    (tools / name_).symlink_to(shutil.which(name_))
+parent = subprocess.Popen(["bash", "-c", '"$1" & read -r line', "manager", tray],
+                          stdin=subprocess.PIPE, env=dict(os.environ, PATH=str(tools)))
+try:
+    wait(lambda: registered and "mac-mini · Connected" in labels())
+    assert not any("Apple" in label for label in labels())
+    click(labels()["Open Frostlight"])
+    wait(lambda: events.read_text().count("frostlight-launcher") == 3)
+    assert events.read_text().count("scope") == 2
+finally:
+    parent.communicate(input=b"exit\n", timeout=3)
+wait(lambda: not owns_name())
+print("Frostlight core and full tray and wrapper passed on private D-Bus")
+PY

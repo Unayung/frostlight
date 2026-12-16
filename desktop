@@ -1,0 +1,40 @@
+#!/bin/bash
+# Manage the login-session desktop separately from frostlight's capture processes.
+set -euo pipefail
+label=com.bgub.beam.desktop
+domain=gui/$(id -u)
+file="$HOME/Library/LaunchAgents/$label.plist"
+app="$HOME/Applications/frostlight.app/Contents/MacOS/frostlight"
+running() { launchctl print "$domain/$label" >/dev/null 2>&1; }
+case "${1:-status}" in
+    enable)
+        test -x "$app"
+        mkdir -p "$(dirname "$file")"
+        if ! test -f "$file"; then
+            temp=$(mktemp "$file.XXXXXX")
+            trap 'rm -f "$temp"' EXIT
+            plutil -create xml1 "$temp"
+            plutil -insert Label -string "$label" "$temp"
+            plutil -insert ProgramArguments -json '[]' "$temp"
+            plutil -insert ProgramArguments.0 -string "$app" "$temp"
+            plutil -insert ProgramArguments.1 -string --desktop "$temp"
+            plutil -insert ProgramArguments.2 -string 2880 "$temp"
+            plutil -insert ProgramArguments.3 -string 1864 "$temp"
+            plutil -insert KeepAlive -bool true "$temp"
+            plutil -insert ThrottleInterval -integer 30 "$temp"
+            plutil -insert LimitLoadToSessionType -string Aqua "$temp"
+            mv "$temp" "$file"
+        fi
+        if ! running; then launchctl bootstrap "$domain" "$file"; fi
+        ;;
+    disable)
+        if running; then launchctl bootout "$domain/$label"; fi
+        rm -f "$file"
+        ;;
+    status)
+        if running; then
+            launchctl print "$domain/$label" | awk '/^\t(state|pid|last exit code) =/ {print}'
+        else echo "frostlight Desktop is disabled"; fi
+        ;;
+    *) echo "Usage: ./desktop [enable|status|disable]" >&2; exit 2 ;;
+esac

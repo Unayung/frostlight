@@ -1,0 +1,28 @@
+[Desktop Entry]
+Type=Application
+Name=frostlight
+Comment=Connect to your Mac • Ctrl+Shift+Escape to exit
+Icon=computer
+Exec=frostlight launcher
+Categories=Network;RemoteAccess;
+Actions=Main;Pick;Virtual;Window;VirtualWindow;
+
+[Desktop Action Virtual]
+Name=Open a virtual display
+Exec=frostlight --virtual
+
+[Desktop Action Window]
+Name=Open in a window
+Exec=frostlight --window
+
+[Desktop Action VirtualWindow]
+Name=Open virtual display in a window
+Exec=frostlight --virtual --window
+
+[Desktop Action Pick]
+Name=Mirror a Mac window
+Exec=frostlight pick
+
+[Desktop Action Main]
+Name=Connect to the main display
+Exec=frostlight desktop

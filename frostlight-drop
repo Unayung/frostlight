@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Start a native Wayland drag with a fresh pointer press on the file shelf."""
+import sys
+from urllib.parse import unquote, urlparse
+
+# wl-copy already owns these files. Drain the pipe even when the optional
+# shelf cannot open, so a missing toolkit doesn't turn a copy into an error.
+uris = sys.stdin.read().splitlines()
+try:
+    import gi
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+except (ImportError, ValueError):
+    raise SystemExit(0)
+if not uris or not Gtk.init_check()[0]:
+    raise SystemExit(0)
+name = unquote(urlparse(uris[0]).path.split("/")[-1]) if len(uris) == 1 else f"{len(uris)} files"
+win = Gtk.Window(title="frostlight · Drag files")
+win.set_accept_focus(False)
+win.set_resizable(False)
+win.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+win.connect("destroy", Gtk.main_quit)
+box = Gtk.EventBox()
+label = Gtk.Label(label=f"Drag to copy   ·   {name}")
+label.set_margin_top(18)
+label.set_margin_bottom(18)
+label.set_margin_start(24)
+label.set_margin_end(24)
+label.set_max_width_chars(45)
+label.set_ellipsize(3)
+box.add(label)
+box.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+box.drag_source_add_uri_targets()
+box.connect("drag-data-get", lambda _, ctx, data, info, ts: data.set_uris(uris))
+box.connect("drag-end", lambda *_: win.destroy())
+win.add(box)
+win.show_all()
+GLib.timeout_add_seconds(90, Gtk.main_quit)
+Gtk.main()

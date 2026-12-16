@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Compare the host's source declarations with Bridge.h without linking or running Frostlight."""
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADER = ROOT / "mac/Bridge.h"
+TYPES = {
+    "void": "()", "_Noreturn void": "!", "bool": "bool", "int32_t": "i32",
+    "uint64_t": "u64", "uint32_t": "u32", "uint8_t": "u8", "size_t": "usize",
+    "const char *": "*const c_char", "const uint8_t *": "*const u8", "void *": "*mut c_void",
+}
+
+
+def contract():
+    """Only named parameters and plain prototypes belong in the public C header."""
+    native, callbacks = HEADER.read_text().split("// Rust callbacks\n")
+    for direction, section in (("native", native), ("callback", callbacks)):
+        section = re.sub(r"//.*|^#.*", "", section, flags=re.M)
+        for declaration in section.split(";"):
+            if not declaration.strip():
+                continue
+            match = re.fullmatch(r"(.+?) (\w+)\((.*)\)", " ".join(declaration.split()))
+            if not match:
+                raise SystemExit(f"Unsupported Bridge.h prototype: {declaration.strip()}")
+            result, name, params = match.groups()
+            args = []
+            for param in [] if params == "void" else params.split(","):
+                ty = re.sub(r"\w+$", "", param).strip()
+                # Only Rust knows the pointee behind the query's opaque context.
+                if name == "frostlightQueryReply" and ty == "void *":
+                    args.append("*mut Vec<u8>")
+                else:
+                    args.append(TYPES[ty])
+            yield direction, name, f'unsafe extern "C" fn({", ".join(args)}) -> {TYPES[result]}'
+
+
+def signatures():
+    # Keep the actual Rust signatures intact. rustc checks their types.
+    for path in [ROOT / "src/host.rs", *sorted((ROOT / "src/host").rglob("*.rs"))]:
+        source = re.sub(r"//.*", "", path.read_text())
+        for block in re.findall(r'unsafe\s+extern\s+"C"\s*\{([^{}]*)\}', source):
+            for name, args in re.findall(r'\bfn\s+(\w+)([^;]*);', block):
+                if name not in {"geteuid", "getpeereid", "send"}:  # system libc
+                    yield "native", name, f'unsafe extern "C" {{ fn {name}{args}; }}'
+        callback = r'#\[unsafe\(no_mangle\)\]\s*(?:pub\s+)?(?:unsafe\s+)?extern\s+"C"\s+fn\s+(\w+)([^{]*)\{'
+        for name, args in re.findall(callback, source):
+            yield "callback", name, f'unsafe extern "C" fn {name}{args} {{ unreachable!() }}'
+
+
+def check():
+    try:
+        expected = list(contract())
+    except KeyError as error:
+        raise SystemExit(f"Unsupported Bridge.h type: {error}") from None
+    actual = list(signatures())
+    contract_names = {(d, n) for d, n, _ in expected}
+    rust_names = {(d, n) for d, n, _ in actual}
+    if len(contract_names) != len(expected):
+        raise SystemExit("Duplicate prototype in Bridge.h")
+    missing = contract_names - rust_names
+    extra = rust_names - contract_names
+    if missing or extra:
+        raise SystemExit(f"Bridge.h mismatch. Missing in Rust: {sorted(missing)}. Missing in C: {sorted(extra)}")
+    source = ["#![allow(unused, non_snake_case)]", "use std::ffi::{c_char, c_void};"]
+    source.extend(sig for _, _, sig in actual)
+    source.extend(f"const _: {ty} = {name};" for _, name, ty in expected)
+    with tempfile.TemporaryDirectory() as tmp:
+        result = subprocess.run(
+            ["rustc", "--edition=2024", "--crate-type=lib", "--emit=metadata", "--out-dir", tmp, "-"],
+            input="\n".join(source), text=True,
+        )
+        if result.returncode:
+            raise SystemExit(result.returncode)
+    print(f"Bridge.h matches {len(expected)} Rust signatures")
+
+
+if __name__ == "__main__":
+    check()

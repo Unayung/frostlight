@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Check the source alpha locally. Run from a trusted checkout with Python 3.11+."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCKS = {
+    "Cargo.lock": {("frostlight", None)},
+    "launcher/Cargo.lock": {("frostlight-launcher", None), ("xattr", "0.2.3")},
+}
+REQUIRED = {
+    *LOCKS, "Cargo.toml", "launcher/Cargo.toml", "launcher/xattr-compat/src/lib.rs",
+    "build_profile.rs", "launcher/build.rs", "apple-session/ConsoleSession.h",
+    "launcher/xattr-compat/Cargo.toml", "launcher/tests/core.rs",
+    "SECURITY.md", "PRIVACY.md", "docs/licensing.md", "THIRD_PARTY_NOTICES.md",
+    "scripts/alpha-source", "scripts/alpha-source.files", "scripts/release-preflight",
+    "tests/test_release_preflight.py", "tests/check-bridge", "tests/install-linux",
+    "tests/tray", "tests/manager.py", "tests/privacy.c", "tests/privacy-session.m",
+    "tests/clipboard.m", "src/viewer/outbound/pacing_tests/ssh.rs", "tests/doctor",
+    "tests/manager_fake.py", "tests/manager_fixture.py", "tests/test_alpha_source.py",
+}
+OPUS_COPYING = "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551"
+MPL_TEXT = "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04"
+EXCLUDED = re.compile(
+    r"(?i)(?:^|/)(?:benchmarks|experiments|target|dist|release|\.git|\.ssh|\.local-notes|"
+    r"__pycache__|.*\.app|.*\.dsym)(?:/|$)|"
+    r"(?:^|/)(?:\.env(?:\..*)?|\.t3-.*|\.DS_Store|scratch-test|frostlight-session|"
+    r"id_(?:rsa|ed25519|ecdsa).*|authorized_keys|known_hosts|machines\.json|settings\.json)$|"
+    r"\.(?:patch|diff|log|csv|jsonl|trace|stats|media|key|pem|p12|pfx|cer|der|mobileprovision|"
+    r"db|sqlite3?|keychain-db|har|pcap|pcapng|"
+    r"o|a|so|dylib|gz|zip|tar|pyc|png|mov|mp4)$"
+)
+RULES = {
+    "key material": re.compile(r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|CERTIFICATE)-----|"
+                                r"\bssh-(?:ed25519|rsa) [A-Za-z0-9+/]{32,}"),
+    "credential": re.compile(
+        r"\b(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-(?:proj-)?|AKIA|ASIA|AIza|tskey-)[\w-]{16,}"
+        r"|(?i:\bBearer\s+[\w.~/+=-]{12,}|\w+://[^\s/:@]+:[^\s/@]+@|"
+        r"\b(?:[\w-]*[_-])?(?:password|passwd|secret|api[_-]?key|token|access[_-]?key)"
+        r"""["']?\s*[:=]\s*["']?(?!\+\+)[\w/+.-]{8,})"""
+    ),
+    "local path": re.compile(r"/(?:Users|home|var/folders|private/var/folders)/[\w.-]+"),
+    "network identifier": re.compile(
+        r"(?i)\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))"
+        r"\.\d{1,3}\.\d{1,3}\b|\b[\w.-]+\.ts\.net\b|\bfd7a:115c:a1e0:"
+    ),
+    "personal identifier": re.compile(
+        r"(?i)\b[\w.+-]+@[\w.-]+\.(?:com|net|org|edu|io|dev|me)\b|"
+        r"\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b|\b(?:[\da-f]{2}:){5}[\da-f]{2}\b"
+    ),
+}
+
+
+def manifest():
+    # Hide even diagnostics from the manifest reader. A bad filename may itself be sensitive.
+    result = subprocess.run([sys.executable, ROOT / "scripts/alpha-source", "list", "-0"],
+                            capture_output=True, check=True)
+    names = result.stdout.decode().split("\0")
+    if names.pop() or not names or len(names) != len(set(names)):
+        raise ValueError
+    return set(names)
+
+
+def check_export(tree, names):
+    # Never execute code from an export or follow links in it.
+    if tree.is_symlink() or not tree.is_dir():
+        raise ValueError
+    files = set()
+    dirs = {parent for name in names for parent in Path(name).parents}
+
+    def fail(error):
+        raise error
+
+    for root, children, leaves in os.walk(tree, onerror=fail):
+        for child in children:
+            path = Path(root) / child
+            if path.is_symlink() or path.relative_to(tree) not in dirs:
+                raise ValueError
+        for leaf in leaves:
+            path = Path(root) / leaf
+            name = path.relative_to(tree).as_posix()
+            info = path.lstat()
+            if name not in names or not stat.S_ISREG(info.st_mode):
+                raise ValueError
+            source = ROOT / name
+            original = source.stat()
+            if (info.st_size != original.st_size or info.st_size > 2**20
+                    or stat.S_IMODE(info.st_mode) != (0o755 if original.st_mode & 0o100 else 0o644)
+                    or path.read_bytes() != source.read_bytes()):
+                raise ValueError
+            files.add(name)
+    if files != names:
+        raise ValueError
+
+
+def check_lock(name, data):
+    local = set()
+    for package in tomllib.loads(data)["package"]:
+        if "source" not in package:
+            crate = package["name"]
+            local.add((crate, package["version"] if crate == "xattr" else None))
+        elif (package["source"] != "registry+https://github.com/rust-lang/crates.io-index"
+              or not re.fullmatch("[0-9a-f]{64}", package.get("checksum", ""))):
+            return False
+    return local == LOCKS[name]
+
+
+def findings(names, release):
+    for name in sorted(REQUIRED - names):
+        yield f"{name}: missing required source or regression check"
+    if release and "LICENSE" not in names:
+        yield "missing project license in public manifest"
+    for name in sorted(names):
+        if (EXCLUDED.search(name) or (name.lower().startswith("apple-session/") and
+                                     name != "apple-session/ConsoleSession.h")
+                or any(rule.search(name) for rule in RULES.values())):
+            yield "excluded or sensitive path in public manifest (name withheld)"
+            continue
+        path = ROOT / name
+        if path.stat().st_size > 2**20:
+            yield f"{name}: oversized source file"
+            continue
+        data = path.read_bytes()
+        if b"\0" in data:
+            yield f"{name}: binary file"
+            continue
+        content = data.decode()
+        if release and name == "LICENSE" and hashlib.sha256(data).hexdigest() != MPL_TEXT:
+            yield "LICENSE: expected unmodified Mozilla MPL 2.0 text"
+        if release and name in {"Cargo.toml", "launcher/Cargo.toml"}:
+            if tomllib.loads(content)["package"].get("license") != "MPL-2.0":
+                yield f"{name}: expected MPL-2.0 package metadata"
+        if name in LOCKS and not check_lock(name, content):
+            yield f"{name}: review package origins or missing checksums"
+        if name == "THIRD_PARTY_NOTICES.md":
+            blocks = re.findall(rb"(?ms)^```text\n(.*?)^```$", data)
+            if not any(hashlib.sha256(block).hexdigest() == OPUS_COPYING for block in blocks):
+                yield f"{name}: missing or changed Opus 1.6.1 COPYING"
+        for number, line in enumerate(content.splitlines(), 1):
+            # Narrow exceptions for synthetic test inputs and a public specification URL.
+            if name == "src/connection.rs" and 'for s in ["mac", "work_mac"' in line:
+                line = line.replace('"10.' '1.2.3"', '')
+            if name == "src/settings.rs":
+                line = line.replace("/home/" "A B%", "")
+            if name == "ARCHITECTURE.md":
+                line = re.sub(r"https://learn\.microsoft\.com/en-us/openspecs/windows_protocols/"
+                              r"ms-rdpeclip/[a-f0-9-]{36}\b", "", line)
+            for label, rule in RULES.items():
+                if rule.search(line):
+                    yield f"{name}:{number}: possible {label}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tree", type=Path, help="also compare an untouched alpha-source export")
+    parser.add_argument("--release", action="store_true", help="verify MPL 2.0 text and metadata")
+    args = parser.parse_args()
+    try:
+        names = manifest()
+        issues = list(findings(names, args.release))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+        parser.exit(1, "Cannot verify source manifest, UTF-8 text or lockfiles. Inspect locally.\n")
+    if args.tree:
+        try:
+            check_export(args.tree, names)
+        except (OSError, ValueError):
+            issues.append("export differs from source manifest, contents or modes, or is unsafe")
+    if issues:
+        parser.exit(1, "\n".join(issues) + "\n")
+    print(f"Checked {len(names)} source files. Manual security and licensing review still required.")
+
+
+if __name__ == "__main__":
+    main()
