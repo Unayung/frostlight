@@ -44,13 +44,15 @@ Use [rustup](https://rustup.rs/) if the distribution compiler is older.
 A C/C++ toolchain, CMake, pkg-config and desktop-file-utils are needed to
 build and test. The package lists below are starting points for a normal
 desktop install. They don't establish support for every device or compositor.
+The Wayland launcher links both xkbcommon and xkbcommon-x11 through GPUI.
 
 **Debian 13 and Ubuntu 26.04**
 
 ```sh
 sudo apt install build-essential cmake pkg-config python3 openssh-client \
     desktop-file-utils libsdl3-dev libcairo2-dev libavcodec-dev libavutil-dev \
-    libopus-dev libssl-dev libwayland-dev libfontconfig-dev libxkbcommon-dev libvulkan-dev
+    libopus-dev libssl-dev libwayland-dev libfontconfig-dev libxkbcommon-dev \
+    libxkbcommon-x11-dev libvulkan-dev
 ```
 
 **Fedora 44**
@@ -58,7 +60,8 @@ sudo apt install build-essential cmake pkg-config python3 openssh-client \
 ```sh
 sudo dnf install gcc gcc-c++ make cmake pkgconf-pkg-config python3 openssh-clients \
     desktop-file-utils SDL3-devel cairo-devel libavcodec-free-devel libavutil-free-devel \
-    opus-devel openssl-devel wayland-devel fontconfig-devel libxkbcommon-devel vulkan-devel
+    opus-devel openssl-devel wayland-devel fontconfig-devel libxkbcommon-devel \
+    libxkbcommon-x11-devel vulkan-devel
 ```
 
 Check the [decoder requirements](decoder.md) before building on Fedora.
@@ -69,7 +72,7 @@ and correct colors in Frostlight. Follow the native H.264 instructions there.
 
 ```sh
 sudo pacman -S --needed base-devel cmake python openssh openssl desktop-file-utils \
-    sdl3 cairo ffmpeg opus wayland fontconfig libxkbcommon vulkan-icd-loader
+    sdl3 cairo ffmpeg opus wayland fontconfig libxkbcommon libxkbcommon-x11 vulkan-icd-loader
 ```
 
 The app palette needs working Vulkan drivers. The SDL window picker can run

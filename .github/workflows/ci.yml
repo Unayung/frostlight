@@ -64,7 +64,8 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends \
             openssh-client dbus-daemon python3-gi gir1.2-glib-2.0 libssl-dev \
-            libwayland-dev libxkbcommon-dev libfontconfig-dev libvulkan-dev sway xwayland x11-xkb-utils
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig-dev \
+            libvulkan-dev sway xwayland x11-xkb-utils
 
       - name: Verify the complete public tree before building
         run: |
