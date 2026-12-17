@@ -12,6 +12,17 @@ pointer. Copy and paste can replace either clipboard.
 [Install and uninstall](docs/install.md) · [Compatibility](docs/compatibility.md) ·
 [Security](SECURITY.md) · [Privacy](PRIVACY.md)
 
+## Install with an agent
+
+No prebuilt binaries yet—the fastest way to set up both machines is to point
+your coding agent at this repo:
+
+> Clone `https://github.com/bgub/frostlight` and install Frostlight on my Mac
+> and Linux machine following `README.md` and `docs/install.md`. Pause and
+> tell me when I need to approve macOS Screen Recording, Accessibility,
+> Remote Login, or verify the SSH host key fingerprint. Finish by running
+> `frostlight doctor`.
+
 ## Try your first app
 
 Use the same source revision on both computers. Run these commands from
