@@ -114,13 +114,48 @@ static CGRect windowArea(CGRect current) {
     return area;
 }
 
-static bool windowFrame(CGRect *frame) {
-    id pos = attribute(window, kAXPositionAttribute);
-    id size = attribute(window, kAXSizeAttribute);
+static bool elementFrame(AXUIElementRef element, CGRect *frame) {
+    id pos = attribute(element, kAXPositionAttribute);
+    id size = attribute(element, kAXSizeAttribute);
     return pos && size &&
            AXValueGetValue((__bridge AXValueRef)pos, kAXValueCGPointType, &frame->origin) &&
            AXValueGetValue((__bridge AXValueRef)size, kAXValueCGSizeType, &frame->size) &&
            !CGRectIsEmpty(*frame);
+}
+
+static bool windowFrame(CGRect *frame) { return elementFrame(window, frame); }
+
+static CGRect popupRect(CGRect server) {
+    if (!window)
+        return server;
+    AXUIElementRef system = AXUIElementCreateSystemWide();
+    AXUIElementSetMessagingTimeout(system, 0.05);
+    AXUIElementRef hit = NULL;
+    AXError err = AXUIElementCopyElementAtPosition(system, CGRectGetMidX(server),
+                                                   CGRectGetMidY(server), &hit);
+    CFRelease(system);
+    if (err != kAXErrorSuccess || !hit)
+        return server;
+    CGRect best = CGRectZero;
+    AXUIElementRef current = hit;
+    for (int depth = 0; current && depth < 8; depth++) {
+        pid_t pid = 0;
+        if (AXUIElementGetPid(current, &pid) == kAXErrorSuccess &&
+            pid == owner.processIdentifier) {
+            NSString *role = attribute(current, kAXRoleAttribute);
+            CGRect frame;
+            if (([role isEqual:@"AXMenu"] || [role isEqual:@"AXPopover"]) &&
+                elementFrame(current, &frame) &&
+                CGRectContainsRect(CGRectInset(server, -1, -1), frame))
+                best = frame;
+        }
+        id next = attribute(current, kAXParentAttribute);
+        CFRelease(current);
+        current = next ? (AXUIElementRef)CFRetain((__bridge CFTypeRef)next) : NULL;
+    }
+    if (current)
+        CFRelease(current);
+    return popupBounds(server, best);
 }
 
 static void setWindowValue(CFStringRef key, AXValueType type, const void *data) {
@@ -271,9 +306,10 @@ static NSDictionary<NSNumber *, NSValue *> *companions(CGRect parent) {
                 (__bridge CFDictionaryRef)row[(__bridge id)kCGWindowBounds], &rect) ||
             CGRectIsEmpty(rect) || [row[(__bridge id)kCGWindowAlpha] doubleValue] <= 0)
             continue;
-        if (number.unsignedIntValue == modal ||
-            (layer >= kCGPopUpMenuWindowLevel && CGRectIntersectsRect(parent, rect)))
+        if (number.unsignedIntValue == modal)
             result[number] = [NSValue valueWithRect:rect];
+        else if (layer >= kCGPopUpMenuWindowLevel && CGRectIntersectsRect(parent, rect))
+            result[number] = [NSValue valueWithRect:popupRect(rect)];
     }
     return result;
 }
@@ -304,6 +340,8 @@ static void trackGroup(CGRect parent) {
         CGRect rect = parent;
         for (NSValue *value in extras.allValues)
             rect = CGRectUnion(rect, value.rectValue);
+        if (!CGRectIsEmpty(groupDisplay))
+            rect = groupCaptureRect(rect, groupDisplay);
         setGeometry(rect, nil);
         return;
     }
@@ -336,18 +374,34 @@ static void trackGroup(CGRect parent) {
                                              filter = [[SCContentFilter alloc]
                                                  initWithDesktopIndependentWindow:base];
                                          } else {
-                                             for (SCWindow *w in windows)
-                                                 rect = CGRectUnion(rect, w.frame);
+                                             for (SCWindow *w in windows) {
+                                                 NSValue *tight = extras[@(w.windowID)];
+                                                 rect = CGRectUnion(rect, tight ? tight.rectValue : w.frame);
+                                             }
                                              [windows addObject:base];
+                                             SCDisplay *bestDisplay = nil;
+                                             CGFloat bestOverlap = 0;
                                              for (SCDisplay *display in content.displays) {
-                                                 if (!CGRectContainsRect(display.frame, rect))
-                                                     continue;
-                                                 groupDisplay = display.frame;
+                                                 if (CGRectContainsRect(display.frame, rect)) {
+                                                     bestDisplay = display;
+                                                     break;
+                                                 }
+                                                 CGRect overlap = CGRectIntersection(display.frame, base.frame);
+                                                 CGFloat area = CGRectIsEmpty(overlap)
+                                                                    ? 0
+                                                                    : overlap.size.width * overlap.size.height;
+                                                 if (area > bestOverlap) {
+                                                     bestOverlap = area;
+                                                     bestDisplay = display;
+                                                 }
+                                             }
+                                             if (bestDisplay) {
+                                                 groupDisplay = bestDisplay.frame;
+                                                 rect = groupCaptureRect(rect, groupDisplay);
                                                  filter =
-                                                     [[SCContentFilter alloc] initWithDisplay:display
+                                                     [[SCContentFilter alloc] initWithDisplay:bestDisplay
                                                                              includingWindows:windows];
                                                  filter.includeMenuBar = NO;
-                                                 break;
                                              }
                                          }
                                          if (!filter)

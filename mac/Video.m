@@ -298,9 +298,15 @@ static __weak SCStream *mappedStream;
 static CMTime mappedSince;
 static uint64_t mappedGeneration;
 static size_t mappedWidth, mappedHeight;
+static bool filterTransition;
+static CMTime filterReadySince;
 
 static void publishMapping(SCStream *source, size_t width, size_t height) {
     @synchronized(encodeQueue) {
+        if (filterTransition) {
+            filterTransition = false;
+            filterReadySince = CMClockGetTime(CMClockGetHostTimeClock());
+        }
         uint64_t current = frostlightGeometry();
         if (mappedStream == source && mappedGeneration == current &&
             mappedWidth == width && mappedHeight == height)
@@ -316,10 +322,14 @@ static void publishMapping(SCStream *source, size_t width, size_t height) {
 static void submit(SCStream *source, CMSampleBufferRef sample) {
     double delay;
     @synchronized(encodeQueue) {
+        CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+        if (filterTransition ||
+            (CMTIME_IS_VALID(filterReadySince) && CMTIME_IS_NUMERIC(pts) &&
+             CMTimeCompare(pts, filterReadySince) < 0))
+            return;
         CMSampleBufferRef old = pending;
         pending = (CMSampleBufferRef)CFRetain(sample);
         CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
-        CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
         // Detect motion before pacing coalesces adjacent capture timestamps.
         static CMTime previousCapture;
         pendingMotion = CMTIME_IS_VALID(previousCapture) &&
@@ -460,8 +470,12 @@ static void updateSize(void) {
 }
 
 void updateGroup(SCContentFilter *filter, CGRect source) {
-    if (filter)
+    if (filter) {
         pendingFilter = filter;
+        @synchronized(encodeQueue) {
+            filterTransition = true;
+        }
+    }
     groupSource = source;
     updateSize();
 }

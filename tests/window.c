@@ -36,4 +36,14 @@ int main(void) {
     size = constrainedWindow(wanted, CGSizeMake(800, 800), area);
     assert(size.width == 1440 && size.height == 800);
     assert(CGPointEqualToPoint(windowOrigin(moved, CGSizeMake(1600, 1000), area), area.origin));
+
+    CGRect paddedMenu = CGRectMake(520, 581, 446, 413);
+    CGRect tightMenu = CGRectMake(595, 656, 296, 263);
+    assert(CGRectEqualToRect(popupBounds(paddedMenu, tightMenu), tightMenu));
+    assert(CGRectEqualToRect(popupBounds(paddedMenu, CGRectZero), paddedMenu));
+    assert(CGRectEqualToRect(popupBounds(paddedMenu, CGRectMake(0, 0, 100, 100)), paddedMenu));
+    assert(CGRectEqualToRect(groupCaptureRect(CGRectMake(38, 38, 912, 950), display),
+                             CGRectMake(38, 38, 912, 894)));
+    assert(CGRectEqualToRect(groupCaptureRect(CGRectMake(38, 38, 912, 889), display),
+                             CGRectMake(38, 38, 912, 889)));
 }

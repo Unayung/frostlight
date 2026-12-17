@@ -47,3 +47,17 @@ static inline CGSize constrainedWindow(CGSize wanted, CGSize actual, CGRect area
         actual.width = fmin(area.size.width, round(actual.height * wanted.width / wanted.height));
     return actual;
 }
+
+// Popup menu windows on macOS often pad CGWindowBounds with invisible shadow
+// margins (up to ~75 pt per side). Prefer the tighter AX menu bounds when they
+// sit inside the server window so an in-bounds menu does not expand the mirror.
+static inline CGRect popupBounds(CGRect server, CGRect ax) {
+    if (!CGRectIsEmpty(ax) && CGRectContainsRect(CGRectInset(server, -1, -1), ax))
+        return CGRectIntersection(server, ax);
+    return server;
+}
+
+static inline CGRect groupCaptureRect(CGRect group, CGRect display) {
+    CGRect clipped = CGRectIntersection(group, display);
+    return CGRectIsEmpty(clipped) ? group : clipped;
+}
