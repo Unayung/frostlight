@@ -69,7 +69,8 @@ jobs:
 
       - name: Verify the complete public tree before building
         run: |
-          git ls-tree -rz --name-only HEAD > "$RUNNER_TEMP/committed"
+          # In the Debian container the mounted checkout belongs to the runner.
+          git -c safe.directory="$GITHUB_WORKSPACE" ls-tree -rz --name-only HEAD > "$RUNNER_TEMP/committed"
           scripts/alpha-source list -0 | cmp - "$RUNNER_TEMP/committed"
           scripts/alpha-source export "$RUNNER_TEMP/source"
           python3 scripts/release-preflight --release --tree "$RUNNER_TEMP/source"

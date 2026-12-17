@@ -283,7 +283,8 @@ void frostlightWindow(CGWindowID wid, int pid, int rate, bool allowed, bool priv
                 startWindow(target, rate, allowed, privateMode);
                 return;
             }
-            if (CGDisplayIsAsleep(CGMainDisplayID()))
+            CGDirectDisplayID main = onlineMainDisplay();
+            if (main && CGDisplayIsAsleep(main))
                 fail(@"Mac display is asleep. Wake it to resume the mirror.");
             fail(@"Window no longer available. Reopen the picker.");
         });

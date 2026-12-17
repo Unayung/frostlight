@@ -7,6 +7,7 @@
 // Only streaming processes use the session socket. Queries have independent replies.
 void sendGreeting(int width, int height, bool allowed, CGSize points);
 void startReader(CGDirectDisplayID screen, bool allowed);
+CGDirectDisplayID onlineMainDisplay(void);
 void sendPacket(NSData *packet);
 _Noreturn void fail(NSString *message);
 void watchCursor(BOOL benchmark, CGDirectDisplayID screen);

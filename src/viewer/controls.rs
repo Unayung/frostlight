@@ -237,7 +237,15 @@ impl Controls {
                 self.keyboard.reset();
                 self.bar.hover = None;
                 change.repaint = true;
-                send(Command::Reset)?;
+                if allowed {
+                    // Wayland can deliver a leave/enter pair after completing a
+                    // drop. Check the current owner, not just the queued leave.
+                    let restored = unsafe {
+                        let focus = SDL_GetKeyboardFocus();
+                        !focus.is_null() && SDL_GetWindowID(focus) == e.window.windowID
+                    };
+                    tx.focus_lost(restored)?;
+                }
             }
             SDL_EVENT_DROP_BEGIN => self.drops.clear(),
             SDL_EVENT_DROP_FILE if tx.transfers() => {

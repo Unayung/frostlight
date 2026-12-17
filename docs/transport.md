@@ -46,7 +46,7 @@ The reverse side uses newline-delimited commands with a 512-byte line bound. Onl
 | `CANCEL id` | Discard incomplete paste. |
 | `COMMIT id geometry` | Require full assembly, matching geometry, active controls and target focus before clipboard import. Recheck focus before sending paste. |
 
-A separate worker prepares one paste at a time. Later typing waits behind its barrier. ACKs, pings and releases of already held controls can proceed. Focus reset cancels pending work. A separate bounded worker handles publication. Already running OS clipboard helpers can finish after disconnect. Queued and completed work is scoped to the old sender and cannot be replayed into the new session.
+A separate worker prepares one paste at a time. Later typing waits behind its barrier. ACKs, pings and releases of already held controls can proceed. Focus reset cancels pending work except for an explicit file drop when the same window already has focus again. A separate bounded worker handles publication. Already running OS clipboard helpers can finish after disconnect. Queued and completed work is scoped to the old sender and cannot be replayed into the new session.
 
 Capture keeps its generation through asynchronous encoding and idle refinement. Mapping updates wait for filter and configuration completion. Buffers with mismatched stream identity, dimensions or earlier timestamps are noninteractive until a valid frame is presented. Decoder input is bounded to four queued access units. The decoder preserves reference order and publishes only the latest decoded frame. Queue overflow fails the session rather than skipping arbitrary compressed frames.
 

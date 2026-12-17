@@ -26,6 +26,38 @@ fn pacing_tracks_excess_latency_and_recovers() {
 }
 
 #[test]
+fn refocus_releases_controls_mid_drop_without_restarting_upload() -> Result<()> {
+    let (socket, peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut reader = BufReader::new(peer);
+    let tx = Sender::with_prepare(&socket, true, |_| Ok(vec![7; CHUNK + 1]))?;
+    let mut text = String::new();
+    for expected in ["PING 1", "I 0 C"] {
+        line(&mut reader, &mut text)?;
+        assert_eq!(text, expected);
+    }
+    tx.state.queue.lock().unwrap().pace.gap = Duration::from_secs(10);
+    tx.paste(Some(vec!["image.png".into()]))?;
+    line(&mut reader, &mut text)?;
+    assert_eq!(text, format!("X 1 {} 0 {CHUNK}", CHUNK + 1));
+    reader.read_exact(&mut [0; CHUNK])?;
+    tx.send(Command::Key(2, true, false, 0))?;
+    tx.focus_lost(true)?;
+    line(&mut reader, &mut text)?;
+    assert_eq!(text, "I 0 R 0 0 0 0");
+    tx.state.queue.lock().unwrap().pace.gap = Duration::ZERO;
+    tx.send(Command::Focus)?;
+    line(&mut reader, &mut text)?;
+    assert_eq!(text, format!("X 1 {} {CHUNK} 1", CHUNK + 1));
+    reader.read_exact(&mut [0])?;
+    for expected in ["COMMIT 1 0", "I 0 F"] {
+        line(&mut reader, &mut text)?;
+        assert_eq!(text, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn wake_during_pacing_and_cancel_before_typing() -> Result<()> {
     let (socket, peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;

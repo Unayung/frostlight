@@ -42,6 +42,21 @@ typedef struct {
     int width, height;
 } MainTarget;
 
+// During a display handoff there may briefly be no unambiguous primary.
+// Never substitute an arbitrary online monitor for the requested desktop.
+static inline uint32_t uniquePrimary(const uint32_t *ids, uint32_t count,
+                                     bool (*isPrimary)(uint32_t)) {
+    uint32_t primary = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!isPrimary(ids[i]))
+            continue;
+        if (primary)
+            return 0;
+        primary = ids[i];
+    }
+    return primary;
+}
+
 static inline bool sameMain(MainTarget bound, MainTarget current) {
     return !bound.id || (bound.id == current.id && bound.width == current.width &&
                          bound.height == current.height);

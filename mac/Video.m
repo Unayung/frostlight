@@ -563,7 +563,8 @@ static void captureStopped(SCStream *stopped, NSError *error) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (stream != stopped || retryDisplayError(error))
             return;
-        if (CGDisplayIsAsleep(targetID ?: CGMainDisplayID()))
+        CGDirectDisplayID display = targetID ?: onlineMainDisplay();
+        if (display && CGDisplayIsAsleep(display))
             fail(@"Mac display is asleep. Wake it to resume capture.");
         // A closed window can stop the stream before the geometry timer fires.
         if (!targetID)

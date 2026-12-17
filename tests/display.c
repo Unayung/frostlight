@@ -21,6 +21,19 @@ static void sleepAndWake(void) {
         assert(desktopFailed(&watch, false) == (i == 8));
 }
 
+static bool sharePrimary(uint32_t id) { return id == 214; }
+static bool ambiguous(uint32_t id) { return id != 0; }
+
+static void selectPrimary(void) {
+    // The cached main (167) is offline while Apple owns primary 214.
+    const uint32_t displays[] = {3, 214};
+    assert(uniquePrimary(displays, 0, sharePrimary) == 0);
+    assert(uniquePrimary(displays, 1, sharePrimary) == 0);
+    assert(uniquePrimary(displays + 1, 1, sharePrimary) == 214);
+    assert(uniquePrimary(displays, 2, sharePrimary) == 214);
+    assert(uniquePrimary(displays, 2, ambiguous) == 0);
+}
+
 static void followPrimary(void) {
     MainTarget hp = {3, 1920, 1080}, desktop = {115, 1440, 932}, missing = {0};
     unsigned misses = 0;
@@ -67,6 +80,7 @@ int main(void) {
     assert(!appleShareDisplay(0x6161706c, 1));
     assert(!appleShareDisplay(0x6267, 0x1234));
     sleepAndWake();
+    selectPrimary();
     followPrimary();
     staleInput();
 }

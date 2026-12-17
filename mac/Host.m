@@ -103,12 +103,26 @@ static bool createDisplay(unsigned serial, NSString *name) {
     return screen != kCGNullDirectDisplay;
 }
 
+static bool isPrimary(CGDirectDisplayID id) {
+    return CGDisplayIsMain(id) && CGDisplayIsOnline(id);
+}
+
+CGDirectDisplayID onlineMainDisplay(void) {
+    // Apple Screen Sharing can leave CGMainDisplayID pointing at the
+    // offline persistent monitor for the entire lifetime of the share.
+    CGDirectDisplayID ids[32];
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(32, ids, &count) != kCGErrorSuccess)
+        return 0;
+    return uniquePrimary(ids, count, isPrimary);
+}
+
 // Keep the desktop independent of individual capture and SSH sessions.
 // Translate the other displays as a group, preserving their relative positions.
 static bool makePrimary(void) {
     if (!CGDisplayIsOnline(screen) || !CGDisplayIsActive(screen))
         return false;
-    if (CGMainDisplayID() == screen)
+    if (CGDisplayIsMain(screen))
         return true;
     CGDirectDisplayID displays[32];
     uint32_t count = 0;
@@ -176,7 +190,7 @@ bool frostlightDesktop(int w, int h) {
                             watch = (DesktopWatch){.settling = 3};
                         }];
         void (^check)(NSTimer *) = ^(NSTimer *timer __unused) {
-            CGDirectDisplayID primary = CGMainDisplayID();
+            CGDirectDisplayID primary = onlineMainDisplay();
             // Also cover a launch while already asleep, before observing notifications.
             if (desktopPaused(&watch, sleeping || (primary && CGDisplayIsAsleep(primary)) ||
                                            appleShareOnline()))
@@ -229,8 +243,9 @@ static MainTarget boundMain;
 static atomic_bool switching;
 
 static MainTarget currentMain(void) {
-    CGDirectDisplayID id = CGMainDisplayID();
-    if (!id || !CGDisplayIsOnline(id))
+    // The input path only needs to confirm the already-bound display.
+    CGDirectDisplayID id = boundMain.id ? boundMain.id : onlineMainDisplay();
+    if (!id || !isPrimary(id))
         return (MainTarget){0};
     CGRect bounds = CGDisplayBounds(id);
     if (CGRectIsEmpty(bounds) || bounds.origin.x != 0 || bounds.origin.y != 0)

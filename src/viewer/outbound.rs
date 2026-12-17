@@ -24,7 +24,10 @@ enum Job {
 fn urgent(cmd: Command) -> bool {
     matches!(
         cmd,
-        Command::Key(_, false, ..) | Command::Button(_, false, ..) | Command::Mute(_)
+        Command::Key(_, false, ..)
+            | Command::Button(_, false, ..)
+            | Command::Mute(_)
+            | Command::Reset
     )
 }
 
@@ -37,6 +40,7 @@ struct Queue {
     closed: bool,
     next: u64,
     barrier: Option<u64>,
+    file_drop: bool,
     prepared: Option<Vec<u8>>,
     normal: VecDeque<Job>,
     acks: VecDeque<(u64, u64, Instant)>,
@@ -195,14 +199,33 @@ impl Sender {
         }
     }
     pub fn send(&self, cmd: Command) -> Result<()> {
+        self.enqueue(cmd, false)
+    }
+    pub fn focus_lost(&self, restored: bool) -> Result<()> {
+        self.enqueue(Command::Reset, restored)
+    }
+    fn enqueue(&self, cmd: Command, restored: bool) -> Result<()> {
         let g = self.state.geometry.load(Ordering::Acquire);
         let mut q = self.state.queue.lock().unwrap();
-        if cmd == Command::Reset && q.barrier.take().is_some() {
-            q.prepared = None;
-            // Cancel typing behind the barrier on focus loss. Reset releases
-            // every held key/button, even if a press was already sent.
-            q.normal
-                .retain(|job| matches!(job, Job::Input(Command::Mute(_), _)));
+        if cmd == Command::Reset && q.barrier.is_some() {
+            // Preserve only an explicit drop back onto this window. Release
+            // held controls immediately and discard typing in either case.
+            let keep_drop = restored && q.file_drop;
+            if !keep_drop {
+                q.barrier = None;
+                q.prepared = None;
+            }
+            let mut before_drop =
+                keep_drop && q.normal.iter().any(|j| matches!(j, Job::Barrier(..)));
+            q.normal.retain(|job| match job {
+                Job::Input(Command::Mute(_), _) => true,
+                Job::Input(Command::Focus, _) => before_drop,
+                Job::Barrier(..) => {
+                    before_drop = false;
+                    keep_drop
+                }
+                _ => false,
+            });
         }
         if matches!(cmd, Command::Move(..))
             && matches!(q.normal.back(),Some(Job::Input(Command::Move(..),last)) if *last==g)
@@ -257,8 +280,10 @@ impl Sender {
         }
         q.next += 1;
         let id = q.next;
+        let file_drop = paths.is_some();
         t.prepare.try_send((id, paths)).map_err(|_| stalled())?;
         q.barrier = Some(id);
+        q.file_drop = file_drop;
         q.normal.push_back(Job::Barrier(
             id,
             self.state.geometry.load(Ordering::Acquire),
@@ -489,6 +514,45 @@ mod tests {
             transfer_started.unwrap().elapsed(),
             tx.max_ack_wait()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn refocus_preserves_only_explicit_drops() -> Result<()> {
+        for (file, restored) in [(true, true), (true, false), (false, true)] {
+            let (socket, peer) = UnixStream::pair()?;
+            peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut reader = BufReader::new(peer);
+            let (release, gate) = sync_channel(1);
+            let tx = Sender::with_prepare(&socket, true, move |_| {
+                gate.recv()?;
+                Ok(vec![42])
+            })?;
+            let mut buf = String::new();
+            line(&mut reader, &mut buf)?;
+            assert_eq!(buf, "PING 1");
+            line(&mut reader, &mut buf)?;
+            assert_eq!(buf, "I 0 C");
+            tx.presented(7);
+            tx.paste(file.then(|| vec!["image.png".into()]))?;
+            tx.send(Command::Key(2, true, false, 0))?;
+            tx.focus_lost(restored)?;
+            line(&mut reader, &mut buf)?;
+            assert_eq!(buf, "I 7 R 0 0 0 0");
+            tx.send(Command::Focus)?;
+            release.send(())?;
+            if file && restored {
+                line(&mut reader, &mut buf)?;
+                assert_eq!(buf, "X 1 1 0 1");
+                let mut byte = [0];
+                reader.read_exact(&mut byte)?;
+                assert_eq!(byte, [42]);
+                line(&mut reader, &mut buf)?;
+                assert_eq!(buf, "COMMIT 1 7");
+            }
+            line(&mut reader, &mut buf)?;
+            assert_eq!(buf, "I 7 F");
+        }
         Ok(())
     }
 

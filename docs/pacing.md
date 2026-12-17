@@ -4,7 +4,7 @@ The Linux [sender](../src/viewer/outbound.rs) sends the first clipboard or file 
 
 The existing one-second heartbeat measures round-trip time. Idle samples update a baseline with 25% weight on the newest sample. Until the first idle sample, the baseline is 20 ms. During upload, a pong more than 25 ms above baseline doubles the gap up to 64 ms. Below 10 ms of excess delay it shrinks by a quarter toward 4 ms. The gap carries across transfers in a session. These are initial tuning choices. A slow return path can also raise RTT.
 
-The writer releases the queue lock while waiting. Deadlines and notifications let heartbeats, frame ACKs, mute changes and releases of already held keys or buttons proceed between chunks. New typing, including its matching releases, waits for commit. Focus reset cancels the in-flight transfer and drops queued typing. A write already inside the socket and bytes queued downstream cannot be preempted.
+The writer releases the queue lock while waiting. Deadlines and notifications let heartbeats, frame ACKs, mute changes and releases of already held keys or buttons proceed between chunks. New typing, including its matching releases, waits for commit. Losing focus cancels the transfer and drops queued typing. When SDL already reports focus back on the same viewer, an explicit file drop can finish. The viewer still releases held controls and discards queued typing and clipboard pastes. A write already inside the socket and bytes queued downstream cannot be preempted.
 
 ## Local Linux comparison
 
